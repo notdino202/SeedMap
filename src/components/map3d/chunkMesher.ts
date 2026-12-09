@@ -119,7 +119,6 @@ export async function buildVoxelChunk(params: {
   biomeY: number
   terrainMode: 'realistic' | 'voxel' | 'biome' | 'height' | 'wireframe'
   terrainMaterial: THREE.Material
-  waterMaterial: THREE.Material | null
 }): Promise<{
   group: THREE.Group
   chunkWorldSize: number
@@ -127,7 +126,7 @@ export async function buildVoxelChunk(params: {
   biomeNames: string[]
   blockLabels: string[]
 }> {
-  const { cx, cz, lod, seed, edition, version, dimension, biomeY, terrainMode, terrainMaterial, waterMaterial } = params
+  const { cx, cz, lod, seed, edition, version, dimension, biomeY, terrainMode, terrainMaterial } = params
   const chunkWorldSize = lod === 4 ? 32 : CHUNK_SIZE
   const cells = chunkWorldSize / lod
   const originX = cx * chunkWorldSize
@@ -198,8 +197,6 @@ export async function buildVoxelChunk(params: {
   const normals: number[] = []
   const uvs: number[] = []
   const colors: number[] = []
-  const waterPositions: number[] = []
-  const waterLevel = dimension === 'Overworld' ? 63 : dimension === 'Nether' ? 31 : -999
   const tmpColor = new THREE.Color()
 
   for (let r = 0; r < cells; r++) {
@@ -288,17 +285,6 @@ export async function buildVoxelChunk(params: {
           0.78,
         )
       }
-
-      if (waterMaterial && h < waterLevel) {
-        waterPositions.push(
-          x0, waterLevel - 0.12, z1,
-          x1, waterLevel - 0.12, z1,
-          x1, waterLevel - 0.12, z0,
-          x0, waterLevel - 0.12, z1,
-          x1, waterLevel - 0.12, z0,
-          x0, waterLevel - 0.12, z0,
-        )
-      }
     }
   }
 
@@ -314,15 +300,6 @@ export async function buildVoxelChunk(params: {
   mesh.receiveShadow = true
   mesh.userData.chunkData = { cx, cz, lod, chunkWorldSize, originX, originZ }
   group.add(mesh)
-
-  if (waterMaterial && waterPositions.length > 0) {
-    const waterGeo = new THREE.BufferGeometry()
-    waterGeo.setAttribute('position', new THREE.Float32BufferAttribute(waterPositions, 3))
-    waterGeo.computeVertexNormals()
-    const waterMesh = new THREE.Mesh(waterGeo, waterMaterial)
-    waterMesh.receiveShadow = true
-    group.add(waterMesh)
-  }
 
   return { group, chunkWorldSize, heights: new Float32Array(heights), biomeNames, blockLabels }
 }

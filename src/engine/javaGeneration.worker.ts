@@ -3,9 +3,6 @@
 import createModule from 'seedmaps-engine-wasm'
 import wasmBinaryUrl from '../../node_modules/seedmaps-engine-wasm/dist/seed_engine.wasm?url'
 import {
-  BlockPos,
-  Chunk,
-  ChunkPos,
   DensityFunction,
   FixedBiomeSource,
   Identifier,
@@ -411,11 +408,36 @@ function getDeepslateTerrainState(config: JavaWorldConfig) {
   return activeDeepslateState
 }
 
+function fastSurfaceHeight(
+  randomState: RandomState,
+  wx: number,
+  wz: number,
+  minY: number,
+  maxY: number,
+): number {
+  let startY = Math.min(maxY, 128)
+  for (let y = Math.min(maxY, 256); y >= minY + 16; y -= 16) {
+    if (randomState.router.initialDensityWithoutJaggedness.compute(DensityFunction.context(wx, y, wz)) > -0.25) {
+      startY = Math.min(maxY, y + 32)
+      break
+    }
+  }
+  for (let y = startY; y >= minY; y -= 4) {
+    if (randomState.router.finalDensity.compute(DensityFunction.context(wx, y, wz)) > 0) {
+      for (let fy = Math.min(maxY, y + 3); fy >= Math.max(minY, y); fy--) {
+        if (randomState.router.finalDensity.compute(DensityFunction.context(wx, fy, wz)) > 0) return fy + 1
+      }
+      return y + 1
+    }
+  }
+  return minY
+}
+
 function generateTerrainHeights(
   config: JavaWorldConfig,
   terrain: JavaTerrainHeightsRequest,
 ): JavaTerrainHeights {
-  const { generator, randomState, minY, height } = getDeepslateTerrainState(config)
+  const { randomState, minY, height } = getDeepslateTerrainState(config)
   const { cx, cz, lod } = terrain
   const chunkWorldSize = lod === 4 ? 32 : 16
   const cells = chunkWorldSize / lod
@@ -423,48 +445,14 @@ function generateTerrainHeights(
   const heights = new Int16Array(stride * stride)
   const originX = cx * chunkWorldSize
   const originZ = cz * chunkWorldSize
-
-  if (lod >= 2) {
-    for (let r = 0; r < stride; r++) {
-      const wz = originZ + (r - 1) * lod
-      for (let c = 0; c < stride; c++) {
-        const wx = originX + (c - 1) * lod
-        heights[r * stride + c] = Math.round(generator.getBaseHeight(wx, wz, 'OCEAN_FLOOR_WG', randomState))
-      }
-    }
-    return { heights, stride }
-  }
-
-  const chunk = new Chunk(minY, height, ChunkPos.create(cx, cz))
-  generator.fill(randomState, chunk)
   const maxY = minY + height - 1
 
-  for (let r = 0; r < cells; r++) {
-    const wz = originZ + r * lod
-    for (let c = 0; c < cells; c++) {
-      const wx = originX + c * lod
-      let topY = minY
-      for (let y = maxY; y >= minY; y--) {
-        const path = chunk.getBlockState(BlockPos.create(wx, y, wz)).getName().path
-        if (path !== 'air' && path !== 'water' && path !== 'lava') {
-          topY = y
-          break
-        }
-      }
-      heights[(r + 1) * stride + (c + 1)] = topY
+  for (let r = 0; r < stride; r++) {
+    const wz = originZ + (r - 1) * lod
+    for (let c = 0; c < stride; c++) {
+      const wx = originX + (c - 1) * lod
+      heights[r * stride + c] = fastSurfaceHeight(randomState, wx, wz, minY, maxY)
     }
-  }
-
-  // Fill 1-cell border via getBaseHeight so adjacent chunk cliffs seal cleanly
-  for (let i = 0; i < stride; i++) {
-    const wx = originX + (i - 1) * lod
-    heights[i] = Math.round(generator.getBaseHeight(wx, originZ - lod, 'OCEAN_FLOOR_WG', randomState))
-    heights[(stride - 1) * stride + i] = Math.round(generator.getBaseHeight(wx, originZ + cells * lod, 'OCEAN_FLOOR_WG', randomState))
-  }
-  for (let i = 1; i < stride - 1; i++) {
-    const wz = originZ + (i - 1) * lod
-    heights[i * stride] = Math.round(generator.getBaseHeight(originX - lod, wz, 'OCEAN_FLOOR_WG', randomState))
-    heights[i * stride + (stride - 1)] = Math.round(generator.getBaseHeight(originX + cells * lod, wz, 'OCEAN_FLOOR_WG', randomState))
   }
 
   return { heights, stride }

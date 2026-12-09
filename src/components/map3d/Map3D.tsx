@@ -15,10 +15,10 @@ interface Map3DProps {
   onGenerationError: (message: string) => void
 }
 
-const INNER_LOD1_RADIUS = 7
-const MID_LOD2_RADIUS = 11
+const INNER_LOD1_RADIUS = 5
+const MID_LOD2_RADIUS = 9
 const OUTER_LOD4_MACRO_RADIUS = 10 // 10 * 32 = 320 blocks
-const MAX_CACHED_CHUNKS = 900
+const MAX_CACHED_CHUNKS = 750
 const MAX_CONCURRENT_CHUNKS = 4
 
 function getDimensionAtmosphere(dimension: Dimension) {
@@ -93,7 +93,7 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
     camera.position.set(latestRef.current.position.x, Math.max(115, startElev + 95), latestRef.current.position.z + 75)
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
     renderer.setSize(host.clientWidth, host.clientHeight)
     renderer.shadowMap.enabled = true
     renderer.shadowMap.type = THREE.PCFSoftShadowMap
@@ -153,12 +153,17 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
       roughness: 0.92,
       metalness: 0.0,
     })
-    const waterMaterial = new THREE.MeshPhysicalMaterial({
+    const waterMaterial = new THREE.MeshLambertMaterial({
       color: initialAtmos.water,
       transparent: true,
       opacity: initialAtmos.waterOpacity,
-      roughness: 0.18,
     })
+    const waterGeo = new THREE.PlaneGeometry(760, 760)
+    waterGeo.rotateX(-Math.PI / 2)
+    const waterPlane = new THREE.Mesh(waterGeo, waterMaterial)
+    waterPlane.position.y = latestRef.current.dimension === 'Nether' ? 30.88 : 62.88
+    waterPlane.visible = latestRef.current.dimension !== 'End'
+    scene.add(waterPlane)
 
     const chunkRoot = new THREE.Group()
     scene.add(chunkRoot)
@@ -284,7 +289,6 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
           biomeY: snap.biomeY,
           terrainMode: snap.terrainMode,
           terrainMaterial,
-          waterMaterial: snap.dimension === 'End' ? null : waterMaterial,
         })
           .then(built => {
             if (getChunkConfigKey(latestRef.current) !== job.configKey) {
@@ -331,6 +335,8 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
       if (scene.fog instanceof THREE.Fog) scene.fog.color.set(atmos.fog)
       waterMaterial.color.set(atmos.water)
       waterMaterial.opacity = atmos.waterOpacity
+      waterPlane.visible = snap.dimension !== 'End'
+      waterPlane.position.y = snap.dimension === 'Nether' ? 30.88 : 62.88
       cloudGroup.visible = atmos.showClouds
 
       terrainMaterial.map = snap.terrainMode === 'realistic' ? atlasTexture : null
@@ -458,10 +464,16 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
 
     const raycaster = new THREE.Raycaster()
     const mouse = new THREE.Vector2()
+    let pendingRaycast: { x: number; y: number } | null = null
+    let raycastRafId: number | null = null
 
-    const onPointerMove = (e: PointerEvent) => {
+    const runRaycast = () => {
+      raycastRafId = null
+      const pt = pendingRaycast
+      if (!pt) return
+      pendingRaycast = null
       const rect = renderer.domElement.getBoundingClientRect()
-      mouse.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1)
+      mouse.set(((pt.x - rect.left) / rect.width) * 2 - 1, -((pt.y - rect.top) / rect.height) * 2 + 1)
       raycaster.setFromCamera(mouse, camera)
       const hits = raycaster.intersectObjects(chunkRoot.children, true)
       const hit = hits.find(h => h.object.userData.chunkData)
@@ -485,6 +497,14 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
           biomeName = getBiome(latestRef.current.seed, latestRef.current.edition, latestRef.current.dimension, wx, wz).name
         }
         chipRef.current.textContent = `X ${wx} · Y ${wy} · Z ${wz} · ${biomeName}${blockLabel ? ` (${blockLabel})` : ''}`
+      }
+    }
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.buttons !== 0) return
+      pendingRaycast = { x: e.clientX, y: e.clientY }
+      if (raycastRafId === null) {
+        raycastRafId = requestAnimationFrame(runRaycast)
       }
     }
 
@@ -525,9 +545,11 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
         }
       }
 
-      // Keep sun shadow frustum & clouds centered near camera
+      // Keep sun shadow frustum, water plane & clouds centered near camera
       sun.position.set(controls.target.x - 90, 210, controls.target.z + 70)
       sun.target.position.copy(controls.target)
+      waterPlane.position.x = controls.target.x
+      waterPlane.position.z = controls.target.z
       cloudGroup.position.set(controls.target.x, 0, controls.target.z)
 
       renderer.render(scene, camera)
@@ -538,6 +560,7 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
 
     return () => {
       cancelAnimationFrame(frame)
+      if (raycastRafId !== null) cancelAnimationFrame(raycastRafId)
       resizeObserver.disconnect()
       renderer.domElement.removeEventListener('pointermove', onPointerMove)
       renderer.domElement.removeEventListener('click', onClick)
@@ -546,6 +569,7 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
       chunkCache.clear()
       atlasTexture.dispose()
       terrainMaterial.dispose()
+      waterGeo.dispose()
       waterMaterial.dispose()
       cloudGeo.dispose()
       cloudMat.dispose()
