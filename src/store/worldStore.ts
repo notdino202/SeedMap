@@ -12,6 +12,9 @@ interface WorldState {
   enabledBiomes: Set<string>
   enabledStructures: Set<string>
   terrainMode: 'realistic' | 'voxel' | 'biome' | 'height' | 'wireframe'
+  map2dMode: 'relief' | 'biomes' | 'heightmap'
+  biomeY: number
+  showSlimeChunks: boolean
   sidebarOpen: boolean
   setSeed: (seed: string) => void
   setEdition: (edition: Edition) => void
@@ -23,6 +26,9 @@ interface WorldState {
   toggleBiome: (name: string) => void
   toggleStructure: (name: string) => void
   setTerrainMode: (mode: WorldState['terrainMode']) => void
+  setMap2dMode: (mode: WorldState['map2dMode']) => void
+  setBiomeY: (y: number) => void
+  setShowSlimeChunks: (show: boolean) => void
   setSidebarOpen: (open: boolean) => void
 }
 
@@ -37,6 +43,9 @@ export const useWorldStore = create<WorldState>((set) => ({
   enabledBiomes: new Set(),
   enabledStructures: new Set(),
   terrainMode: 'realistic',
+  map2dMode: 'relief',
+  biomeY: 63,
+  showSlimeChunks: true,
   sidebarOpen: true,
   setSeed: (seed) => set({ seed }),
   setEdition: (edition) => set({ edition }),
@@ -56,5 +65,8 @@ export const useWorldStore = create<WorldState>((set) => ({
     return { enabledStructures: next }
   }),
   setTerrainMode: (terrainMode) => set({ terrainMode }),
+  setMap2dMode: (map2dMode) => set({ map2dMode }),
+  setBiomeY: (biomeY) => set({ biomeY: Math.max(-64, Math.min(320, Math.round(biomeY))) }),
+  setShowSlimeChunks: (showSlimeChunks) => set({ showSlimeChunks }),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
 }))

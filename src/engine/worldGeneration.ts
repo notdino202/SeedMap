@@ -26,33 +26,49 @@ export const BIOMES = [
   { name: 'The End', color: '#c8bf76', moisture: 0.5, temp: 0.5 },
 ]
 
+const seedIntCache = new Map<string, number>()
+
 export function seedToInt(seed: string) {
+  const cached = seedIntCache.get(seed)
+  if (cached !== undefined) return cached
   let hash = 2166136261
   for (let i = 0; i < seed.length; i++) {
     hash ^= seed.charCodeAt(i)
     hash = Math.imul(hash, 16777619)
   }
-  return hash >>> 0
+  const result = hash >>> 0
+  if (seedIntCache.size > 64) seedIntCache.clear()
+  seedIntCache.set(seed, result)
+  return result
 }
 
-export function hashAt(seed: string, x: number, z: number) {
-  const base = seedToInt(seed)
+function hashInt(base: number, x: number, z: number) {
   let n = (base ^ Math.imul(x | 0, 374761393) ^ Math.imul(z | 0, 668265263)) >>> 0
   n = Math.imul(n ^ (n >>> 13), 1274126177)
   return ((n ^ (n >>> 16)) >>> 0) / 4294967295
 }
 
+export function hashAt(seed: string, x: number, z: number) {
+  return hashInt(seedToInt(seed), x, z)
+}
+
 function smooth(v: number) { return v * v * (3 - 2 * v) }
-function noise(seed: string, x: number, z: number, scale: number) {
-  const sx = Math.floor(x / scale)
-  const sz = Math.floor(z / scale)
-  const fx = smooth((x / scale) - sx)
-  const fz = smooth((z / scale) - sz)
-  const a = hashAt(seed, sx, sz)
-  const b = hashAt(seed, sx + 1, sz)
-  const c = hashAt(seed, sx, sz + 1)
-  const d = hashAt(seed, sx + 1, sz + 1)
+function noiseInt(base: number, x: number, z: number, scale: number) {
+  const scaledX = x / scale
+  const scaledZ = z / scale
+  const sx = Math.floor(scaledX)
+  const sz = Math.floor(scaledZ)
+  const fx = smooth(scaledX - sx)
+  const fz = smooth(scaledZ - sz)
+  const a = hashInt(base, sx, sz)
+  const b = hashInt(base, sx + 1, sz)
+  const c = hashInt(base, sx, sz + 1)
+  const d = hashInt(base, sx + 1, sz + 1)
   return a * (1 - fx) * (1 - fz) + b * fx * (1 - fz) + c * (1 - fx) * fz + d * fx * fz
+}
+
+function noise(seed: string, x: number, z: number, scale: number) {
+  return noiseInt(seedToInt(seed), x, z, scale)
 }
 
 export function getBiome(seed: string, edition: string, dimension: Dimension, x: number, z: number) {
@@ -84,6 +100,76 @@ export function getBiome(seed: string, edition: string, dimension: Dimension, x:
   if (detail > 0.82) return BIOMES.find(b => b.name === 'Mountain')!
   if (detail > 0.76) return BIOMES.find(b => b.name === 'Cherry Grove')!
   return BIOMES.find(b => b.name === 'Plains')!
+}
+
+export function getBiomeElevationCategory(biomeName: string): number {
+  const name = biomeName.toLowerCase()
+  if (name.includes('deep') && name.includes('ocean')) return 0
+  if (name.includes('ocean')) return 1
+  if (name.includes('river')) return 2
+  if (name.includes('swamp') || name.includes('mangrove')) return 3
+  if (name.includes('beach') || name.includes('shore')) return 4
+  if (name.includes('peaks') || name.includes('slopes')) return 5
+  if (name.includes('windswept') || name.includes('mountain') || name.includes('meadow') || name.includes('grove') || name.includes('cherry') || name.includes('hills')) {
+    return 6
+  }
+  if (name.includes('badlands') || name.includes('plateau')) return 7
+  return 8
+}
+
+export function createElevationSampler(seed: string, dimension: Dimension) {
+  const broadBase = seedToInt(seed)
+  const hillsBase = seedToInt(`${seed}hills`)
+  const detailBase = seedToInt(`${seed}detail`)
+  const endBase = seedToInt(`${seed}end`)
+
+  return (x: number, z: number, category: number): number => {
+    const broad = noiseInt(broadBase, x, z, 280)
+    if (dimension === 'Nether') {
+      const hills = noiseInt(hillsBase, x, z, 90)
+      const detail = noiseInt(detailBase, x, z, 24)
+      return 31 + broad * 34 + hills * 14 + detail * 4
+    }
+    if (dimension === 'End') {
+      return 48 + Math.max(0, noiseInt(endBase, x, z, 170) - 0.35) * 32
+    }
+    const detail = noiseInt(detailBase, x, z, 24)
+    switch (category) {
+      case 0: return 34 + broad * 12 + detail * 4
+      case 1: return 46 + broad * 10 + detail * 3
+      case 2: return 56 + broad * 4 + detail * 2
+      case 3: return 62 + broad * 3 + detail * 2
+      case 4: return 63 + broad * 5 + detail * 2
+      case 5: {
+        const hills = noiseInt(hillsBase, x, z, 90)
+        return 115 + broad * 55 + hills * 35 + detail * 10
+      }
+      case 6: {
+        const hills = noiseInt(hillsBase, x, z, 90)
+        return 82 + broad * 32 + hills * 18 + detail * 6
+      }
+      case 7: {
+        const hills = noiseInt(hillsBase, x, z, 90)
+        return 74 + broad * 22 + hills * 14 + detail * 4
+      }
+      default: {
+        const hills = noiseInt(hillsBase, x, z, 90)
+        return 64 + broad * 14 + hills * 10 + detail * 3
+      }
+    }
+  }
+}
+
+export function getBiomeElevation(
+  seed: string,
+  dimension: Dimension,
+  x: number,
+  z: number,
+  biomeName?: string,
+): number {
+  const sampler = createElevationSampler(seed, dimension)
+  const name = biomeName ?? getBiome(seed, 'Java', dimension, x, z).name
+  return sampler(x, z, getBiomeElevationCategory(name))
 }
 
 export function getTerrainHeight(seed: string, dimension: Dimension, x: number, z: number) {
