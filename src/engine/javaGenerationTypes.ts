@@ -46,12 +46,15 @@ export interface JavaStructureRequest {
 export interface JavaTerrainHeightsRequest {
   cx: number
   cz: number
-  lod: 1 | 2 | 4
+  lod: 1 | 2 | 4 | 8
+  y: number
 }
 
 export interface JavaTerrainHeights {
   heights: Int16Array
   stride: number
+  ids: Uint8Array
+  biomes: JavaBiome[]
 }
 
 export interface JavaRequestPayloads {

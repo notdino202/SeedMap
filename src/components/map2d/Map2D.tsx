@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useWorldStore } from '../../store/worldStore'
 import {
-  createElevationSampler,
   generateStructures,
   getBiome,
   getBiomeElevation,
-  getBiomeElevationCategory,
 } from '../../engine/worldGeneration'
 import { getJavaBiomeGrid, getJavaStructures, javaConfig } from '../../engine/javaGeneration'
 import {
@@ -40,16 +38,6 @@ function hexToRgb(hex: string): [number, number, number] {
   const value = Number.parseInt(clean, 16)
   if (Number.isNaN(value)) return [56, 86, 107]
   return [(value >> 16) & 255, (value >> 8) & 255, value & 255]
-}
-
-function elevationToRgb(height: number): [number, number, number] {
-  if (height < 48) return [28, 72, 138]
-  if (height < 63) return [58, 134, 178]
-  if (height < 76) return [104, 168, 92]
-  if (height < 96) return [188, 174, 96]
-  if (height < 130) return [156, 114, 78]
-  if (height < 170) return [168, 162, 158]
-  return [238, 244, 248]
 }
 
 function formatScaleBar(zoom: number): { blocks: number; label: string; widthPx: number; pxLabel: string } {
@@ -112,6 +100,7 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
   const repaintRef = useRef<() => void>(() => {})
   const mountedRef = useRef(true)
   const [copiedTp, setCopiedTp] = useState(false)
+  const [hoveredStructure, setHoveredStructure] = useState<{ structure: Structure; x: number; y: number } | null>(null)
 
   const state = useWorldStore()
   const latestRef = useRef({
@@ -269,8 +258,10 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
         pumpTileQueue()
       }
 
-      // Slime chunks overlay (Java Overworld when zoomed in)
-      if (snap.showSlimeChunks && snap.edition === 'Java' && snap.dimension === 'Overworld' && pixelsPerBlock >= 1.2) {
+      const scaleInfo = formatScaleBar(zoom)
+
+      // Slime chunks overlay (Java Overworld when zoomed up to 20 chunk / 320 block scale)
+      if (snap.showSlimeChunks && snap.edition === 'Java' && snap.dimension === 'Overworld' && scaleInfo.blocks <= 320) {
         const seedSigned = parseJavaSeedSigned(snap.seed)
         const minCx = Math.floor(startX / 16)
         const maxCx = Math.floor(endX / 16)
@@ -286,7 +277,7 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
             const sx = (cx * 16 - startX) * pixelsPerBlock
             const sz = (cz * 16 - startZ) * pixelsPerBlock
             ctx.fillRect(sx, sz, chunkPx, chunkPx)
-            if (chunkPx >= 12) ctx.strokeRect(sx + 0.5, sz + 0.5, chunkPx - 1, chunkPx - 1)
+            if (chunkPx >= 6) ctx.strokeRect(sx + 0.5, sz + 0.5, chunkPx - 1, chunkPx - 1)
           }
         }
       }
@@ -319,7 +310,6 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
       }
 
       // Structure icons with per-structure rarity zoom thresholds
-      const scaleInfo = formatScaleBar(zoom)
       for (const structure of structuresRef.current) {
         if (snap.enabledStructures.size && !snap.enabledStructures.has(structure.type)) continue
         if (!isStructureVisibleAtScale(structure.type, scaleInfo.blocks)) continue
@@ -403,9 +393,6 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
       const imageData = gridCtx.createImageData(cols, rows)
       const data = imageData.data
 
-      const elevationSampler = snap.map2dMode !== 'biomes'
-        ? createElevationSampler(snap.seed, snap.dimension)
-        : null
       const hasBiomeFilter = snap.enabledBiomes.size > 0
 
       if (snap.edition === 'Java') {
@@ -427,8 +414,6 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
 
         const rgbTable = new Uint8Array(256 * 3)
         rgbTable.fill(56)
-        const catTable = new Uint8Array(256)
-        catTable.fill(8)
         const dimTable = new Uint8Array(256)
         if (hasBiomeFilter) dimTable.fill(1)
 
@@ -438,27 +423,9 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
           rgbTable[off] = r
           rgbTable[off + 1] = g
           rgbTable[off + 2] = b
-          catTable[biome.id] = getBiomeElevationCategory(biome.name)
           if (hasBiomeFilter && snap.enabledBiomes.has(biome.name)) dimTable[biome.id] = 0
         }
 
-        const stepX = (clampedRight - clampedLeft) / cols
-        const stepZ = (clampedBottom - clampedTop) / rows
-        const heights = elevationSampler ? new Float32Array((cols + 2) * (rows + 2)) : null
-        if (heights && elevationSampler) {
-          for (let r = -1; r <= rows; r++) {
-            const wz = Math.floor(clampedTop + (r + 0.5) * stepZ)
-            const clampedR = Math.max(0, Math.min(rows - 1, r))
-            for (let c = -1; c <= cols; c++) {
-              const wx = Math.floor(clampedLeft + (c + 0.5) * stepX)
-              const clampedC = Math.max(0, Math.min(cols - 1, c))
-              const id = ids[clampedR * cols + clampedC]
-              heights[(r + 1) * (cols + 2) + (c + 1)] = elevationSampler(wx, wz, catTable[id])
-            }
-          }
-        }
-
-        const shadeScale = Math.max(1, stepX)
         for (let r = 0; r < rows; r++) {
           for (let c = 0; c < cols; c++) {
             const idx = r * cols + c
@@ -467,24 +434,6 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
             let red = rgbTable[rgbOff]
             let green = rgbTable[rgbOff + 1]
             let blue = rgbTable[rgbOff + 2]
-
-            if (heights) {
-              const hr = r + 1
-              const hc = c + 1
-              const h = heights[hr * (cols + 2) + hc]
-              if (snap.map2dMode === 'heightmap') {
-                ;[red, green, blue] = elevationToRgb(h)
-              }
-              const left = heights[hr * (cols + 2) + (hc - 1)]
-              const right = heights[hr * (cols + 2) + (hc + 1)]
-              const up = heights[(hr - 1) * (cols + 2) + hc]
-              const down = heights[(hr + 1) * (cols + 2) + hc]
-              const slope = ((left - right) + (up - down)) / (shadeScale * 1.4)
-              const shade = Math.max(0.74, Math.min(1.22, 1 + slope * 0.28))
-              red = Math.min(255, Math.max(0, Math.round(red * shade)))
-              green = Math.min(255, Math.max(0, Math.round(green * shade)))
-              blue = Math.min(255, Math.max(0, Math.round(blue * shade)))
-            }
 
             if (hasBiomeFilter && dimTable[id]) {
               red = Math.round(red * 0.25 + 12)
@@ -501,9 +450,6 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
         }
       } else {
         const rgbCache = new Map<string, [number, number, number]>()
-        const catCache = new Map<string, number>()
-        const heights = elevationSampler ? new Float32Array((cols + 2) * (rows + 2)) : null
-        const cats = new Uint8Array(cols * rows)
 
         for (let r = 0; r < rows; r++) {
           const wz = Math.floor(job.originZ + (r + 0.5) * worldStep)
@@ -522,52 +468,10 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
             data[out + 2] = rgb[2]
             data[out + 3] = 255
 
-            let cat = catCache.get(biome.name)
-            if (cat === undefined) {
-              cat = getBiomeElevationCategory(biome.name)
-              catCache.set(biome.name, cat)
-            }
-            cats[idx] = cat
             if (hasBiomeFilter && !snap.enabledBiomes.has(biome.name)) {
               data[out] = Math.round(rgb[0] * 0.25 + 12)
               data[out + 1] = Math.round(rgb[1] * 0.25 + 16)
               data[out + 2] = Math.round(rgb[2] * 0.25 + 22)
-            }
-          }
-        }
-
-        if (heights && elevationSampler) {
-          for (let r = -1; r <= rows; r++) {
-            const wz = Math.floor(job.originZ + (r + 0.5) * worldStep)
-            const cr = Math.max(0, Math.min(rows - 1, r))
-            for (let c = -1; c <= cols; c++) {
-              const wx = Math.floor(job.originX + (c + 0.5) * worldStep)
-              const cc = Math.max(0, Math.min(cols - 1, c))
-              heights[(r + 1) * (cols + 2) + (c + 1)] = elevationSampler(wx, wz, cats[cr * cols + cc])
-            }
-          }
-          const shadeScale = Math.max(1, worldStep)
-          for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < cols; c++) {
-              const idx = r * cols + c
-              const out = idx * 4
-              const hr = r + 1
-              const hc = c + 1
-              let red = data[out]
-              let green = data[out + 1]
-              let blue = data[out + 2]
-              if (snap.map2dMode === 'heightmap') {
-                ;[red, green, blue] = elevationToRgb(heights[hr * (cols + 2) + hc])
-              }
-              const left = heights[hr * (cols + 2) + (hc - 1)]
-              const right = heights[hr * (cols + 2) + (hc + 1)]
-              const up = heights[(hr - 1) * (cols + 2) + hc]
-              const down = heights[(hr + 1) * (cols + 2) + hc]
-              const slope = ((left - right) + (up - down)) / (shadeScale * 1.4)
-              const shade = Math.max(0.74, Math.min(1.22, 1 + slope * 0.28))
-              data[out] = Math.min(255, Math.max(0, Math.round(red * shade)))
-              data[out + 1] = Math.min(255, Math.max(0, Math.round(green * shade)))
-              data[out + 2] = Math.min(255, Math.max(0, Math.round(blue * shade)))
             }
           }
         }
@@ -806,6 +710,36 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
       const y = Math.round(getBiomeElevation(state.seed, state.dimension, world.x, world.z, biomeName))
       chipRef.current.textContent = `X ${world.x} · Z ${world.z} · Y ${y} · ${biomeName}`
     }
+
+    if (!activeDrag && canvasRef.current) {
+      const rect = canvasRef.current.getBoundingClientRect()
+      const mx = event.clientX - rect.left
+      const my = event.clientY - rect.top
+      const curPos = useWorldStore.getState().position
+      const ppb = 1.5 * curPos.zoom
+      const scaleBlocks = formatScaleBar(curPos.zoom).blocks
+      let hit: Structure | null = null
+      let bestDist = 13
+      for (const s of structuresRef.current) {
+        if (state.enabledStructures.size && !state.enabledStructures.has(s.type)) continue
+        if (!isStructureVisibleAtScale(s.type, scaleBlocks)) continue
+        const sx = rect.width / 2 + (s.x - curPos.x) * ppb
+        const sy = rect.height / 2 + (s.z - curPos.z) * ppb
+        const d = Math.hypot(sx - mx, sy - my)
+        if (d <= bestDist) {
+          bestDist = d
+          hit = s
+        }
+      }
+      canvasRef.current.style.cursor = hit ? 'pointer' : ''
+      setHoveredStructure(prev => {
+        if (!hit) return prev ? null : prev
+        if (prev && prev.structure.id === hit.id && Math.abs(prev.x - mx) < 4 && Math.abs(prev.y - my) < 4) return prev
+        return { structure: hit, x: mx, y: my }
+      })
+    } else if (activeDrag) {
+      setHoveredStructure(prev => (prev ? null : prev))
+    }
   }
 
   const zoomAt = (factor: number, clientX?: number, clientY?: number) => {
@@ -846,7 +780,11 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
       <canvas
         ref={canvasRef}
         onMouseMove={onMouseMove}
-        onMouseLeave={() => { dragRef.current = null }}
+        onMouseLeave={() => {
+          dragRef.current = null
+          setHoveredStructure(null)
+          if (canvasRef.current) canvasRef.current.style.cursor = ''
+        }}
         onMouseDown={(event) => {
           dragMovedRef.current = false
           dragRef.current = { x: event.clientX, y: event.clientY }
@@ -878,6 +816,20 @@ export function Map2D({ showGrid, javaReady, onGenerationError }: Map2DProps) {
         <button onClick={() => state.setPosition({ x: 0, z: 0, zoom: 1 })} title="Center origin">⌾</button>
         <button onClick={exportMap} title="Export PNG">⇩</button>
       </div>
+      {hoveredStructure && (
+        <div
+          className="structure-hover-tooltip"
+          style={{ left: `${Math.min(hoveredStructure.x + 14, (canvasRef.current?.clientWidth ?? 400) - 195)}px`, top: `${Math.max(24, hoveredStructure.y - 12)}px` }}
+        >
+          <img src={getStructureIconSvg(hoveredStructure.structure.type)} alt="" />
+          <div>
+            <strong>{hoveredStructure.structure.name}</strong>
+            <span>
+              {hoveredStructure.structure.x}, {hoveredStructure.structure.z} · Chunk {Math.floor(hoveredStructure.structure.x / 16)}, {Math.floor(hoveredStructure.structure.z / 16)}
+            </span>
+          </div>
+        </div>
+      )}
       {selected && (
         <div className="structure-popover" role="dialog" aria-label={selected.name}>
           <div className="structure-popover-head">

@@ -41,6 +41,9 @@ const VERSION_PROFILES: Record<string, { id: number; label: string }> = {
   '1.20.6': { id: 25, label: '1.20.6 profile' },
   '1.21.1': { id: 26, label: '1.21.1 profile' },
   '1.21.4': { id: 28, label: '1.21 Winter Drop profile (patch match not guaranteed)' },
+  '1.21.5': { id: 28, label: '1.21 Winter Drop profile (Cubiomes max)' },
+  '1.21.11': { id: 28, label: '1.21 Winter Drop profile (Cubiomes max)' },
+  '26.3': { id: 28, label: '1.21 Winter Drop profile (Cubiomes max)' },
 }
 
 const DIMENSION_IDS: Record<Dimension, number> = {
@@ -56,11 +59,81 @@ const BIOME_DIMENSIONS: Record<Dimension, ReadonlySet<number>> = {
 }
 const PREVIEW_COLORS = new Map(BIOMES.map(biome => [biome.name.toLowerCase(), biome.color]))
 
+const ACCURATE_BIOME_COLORS: Record<string, string> = {
+  ocean: '#265c9e',
+  deep_ocean: '#1a4278',
+  lukewarm_ocean: '#2977ab',
+  deep_lukewarm_ocean: '#1f5b8a',
+  warm_ocean: '#2d93b8',
+  cold_ocean: '#225285',
+  deep_cold_ocean: '#183c66',
+  frozen_ocean: '#5c8cb8',
+  deep_frozen_ocean: '#456f99',
+  river: '#3a7cc4',
+  frozen_river: '#7eb2d8',
+  beach: '#e3d598',
+  snowy_beach: '#d8e3e6',
+  stony_shore: '#84898c',
+  plains: '#7fae52',
+  sunflower_plains: '#8eb854',
+  snowy_plains: '#dce8eb',
+  ice_spikes: '#9ecfe0',
+  desert: '#e0c67e',
+  swamp: '#526b42',
+  mangrove_swamp: '#4d7049',
+  forest: '#4d7f3d',
+  flower_forest: '#5c914b',
+  birch_forest: '#6f9c54',
+  old_growth_birch_forest: '#64924b',
+  dark_forest: '#35592b',
+  pale_garden: '#6e756d',
+  taiga: '#4c7356',
+  snowy_taiga: '#9bb5a3',
+  old_growth_pine_taiga: '#596b45',
+  old_growth_spruce_taiga: '#45694e',
+  savanna: '#9ea34f',
+  savanna_plateau: '#a8ab58',
+  windswept_savanna: '#8f9449',
+  jungle: '#3a8f33',
+  sparse_jungle: '#569c42',
+  bamboo_jungle: '#4ba339',
+  badlands: '#c96c3e',
+  eroded_badlands: '#d97e4a',
+  wooded_badlands: '#a67449',
+  meadow: '#73a65d',
+  cherry_grove: '#e39db9',
+  grove: '#8eb099',
+  snowy_slopes: '#dfe9ec',
+  jagged_peaks: '#c5ced1',
+  frozen_peaks: '#cbe0e8',
+  stony_peaks: '#888f94',
+  windswept_hills: '#6b8569',
+  windswept_gravelly_hills: '#7c827d',
+  windswept_forest: '#567854',
+  mushroom_fields: '#94748a',
+  dripstone_caves: '#8a7a6c',
+  lush_caves: '#6fa649',
+  deep_dark: '#192a33',
+  nether_wastes: '#9c4d3d',
+  soul_sand_valley: '#544139',
+  crimson_forest: '#8f2d35',
+  warped_forest: '#28766d',
+  basalt_deltas: '#4b4e57',
+  the_end: '#c8bf76',
+  end_highlands: '#c8bf76',
+  end_midlands: '#b5ad67',
+  small_end_islands: '#8c8652',
+  end_barrens: '#787348',
+}
+
 const STRUCTURE_LABELS: Record<Dimension, Record<string, string>> = {
   Overworld: {
     desert_pyramid: 'Desert Temple',
     jungle_pyramid: 'Jungle Temple',
+    swamp_hut: 'Witch Hut',
+    igloo: 'Igloo',
     village: 'Village',
+    ocean_ruin: 'Ocean Ruin',
     monument: 'Ocean Monument',
     mansion: 'Woodland Mansion',
     pillager_outpost: 'Pillager Outpost',
@@ -69,6 +142,7 @@ const STRUCTURE_LABELS: Record<Dimension, Record<string, string>> = {
     buried_treasure: 'Buried Treasure',
     mineshaft: 'Mineshaft',
     shipwreck: 'Shipwreck',
+    trail_ruins: 'Trail Ruins',
     trial_chambers: 'Trial Chamber',
   },
   Nether: {
@@ -166,11 +240,13 @@ function readBiomeCatalog(module: SeedMapsWasmModule, profileId: number, dimensi
       : !otherDimensionBiomes.has(id)
     if (isOtherDimension) continue
     const label = biomeNameToLabel(name)
+    const accurateColor = ACCURATE_BIOME_COLORS[name]
     const engineColor = biomeColors[id]
-    const color = engineColor === '#ff00ff'
-      ? PREVIEW_COLORS.get(label.toLowerCase()) ?? '#8b7794'
-      : engineColor
-    if (engineColor === '#ff00ff') {
+    const color = accurateColor
+      ?? (engineColor === '#ff00ff'
+        ? PREVIEW_COLORS.get(label.toLowerCase()) ?? '#8b7794'
+        : engineColor)
+    if (accurateColor || engineColor === '#ff00ff') {
       const [r, g, b] = hexToRgb(color)
       biomeRgb[id * 3] = r
       biomeRgb[id * 3 + 1] = g
@@ -433,19 +509,36 @@ function fastSurfaceHeight(
   return minY
 }
 
-function generateTerrainHeights(
+async function generateTerrainHeights(
   config: JavaWorldConfig,
   terrain: JavaTerrainHeightsRequest,
-): JavaTerrainHeights {
-  const { randomState, minY, height } = getDeepslateTerrainState(config)
-  const { cx, cz, lod } = terrain
-  const chunkWorldSize = lod === 4 ? 32 : 16
+): Promise<JavaTerrainHeights> {
+  const [module, terrainState] = await Promise.all([
+    configureWorld(config),
+    Promise.resolve(getDeepslateTerrainState(config)),
+  ])
+  const { randomState, minY, height } = terrainState
+  const { cx, cz, lod, y } = terrain
+  const chunkWorldSize = lod === 8 ? 64 : lod === 4 ? 32 : 16
   const cells = chunkWorldSize / lod
-  const stride = cells + 2
+  const stride = cells + 3
   const heights = new Int16Array(stride * stride)
+  const ids = new Uint8Array(stride * stride)
   const originX = cx * chunkWorldSize
   const originZ = cz * chunkWorldSize
   const maxY = minY + height - 1
+
+  const scale = lod >= 4 ? 4 : 1
+  const scaledY = scale === 4 ? Math.floor(y / 4) : y
+  for (let r = 0; r < stride; r++) {
+    const wz = originZ + (r - 1) * lod
+    const wzScaled = scale === 4 ? Math.floor(wz / 4) : wz
+    for (let c = 0; c < stride; c++) {
+      const wx = originX + (c - 1) * lod
+      const wxScaled = scale === 4 ? Math.floor(wx / 4) : wx
+      ids[r * stride + c] = module._wasm_get_biome(scale, wxScaled, scaledY, wzScaled)
+    }
+  }
 
   for (let r = 0; r < stride; r++) {
     const wz = originZ + (r - 1) * lod
@@ -455,7 +548,7 @@ function generateTerrainHeights(
     }
   }
 
-  return { heights, stride }
+  return { heights, stride, ids, biomes: biomeCatalog }
 }
 
 async function handleRequest<K extends JavaRequestType>(
@@ -490,7 +583,7 @@ async function handleRequest<K extends JavaRequestType>(
   }
   if (type === 'heights') {
     const request = payload as JavaRequestPayloads['heights']
-    return generateTerrainHeights(request.config, request.terrain) as JavaRequestResults[K]
+    return await generateTerrainHeights(request.config, request.terrain) as JavaRequestResults[K]
   }
   const request = payload as JavaRequestPayloads['structures']
   return await generateStructures(request.config, request.search) as JavaRequestResults[K]

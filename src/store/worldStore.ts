@@ -11,7 +11,7 @@ interface WorldState {
   selectedStructure: Structure | null
   enabledBiomes: Set<string>
   enabledStructures: Set<string>
-  terrainMode: 'realistic' | 'voxel' | 'biome' | 'height' | 'wireframe'
+  terrainMode: 'realistic' | 'voxel' | 'biome' | 'height' | 'wireframe' | 'approx'
   map2dMode: 'relief' | 'biomes' | 'heightmap'
   biomeY: number
   showSlimeChunks: boolean
@@ -35,7 +35,7 @@ interface WorldState {
 export const useWorldStore = create<WorldState>((set) => ({
   seed: '-4838405',
   edition: 'Java',
-  version: '1.21.4',
+  version: '26.3',
   dimension: 'Overworld',
   viewMode: '2D',
   position: { x: 0, z: 0, zoom: 1 },
@@ -43,8 +43,8 @@ export const useWorldStore = create<WorldState>((set) => ({
   enabledBiomes: new Set(),
   enabledStructures: new Set(),
   terrainMode: 'realistic',
-  map2dMode: 'relief',
-  biomeY: 63,
+  map2dMode: 'biomes',
+  biomeY: 320,
   showSlimeChunks: true,
   sidebarOpen: true,
   setSeed: (seed) => set({ seed }),

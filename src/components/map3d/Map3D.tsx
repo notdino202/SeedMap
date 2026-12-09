@@ -8,27 +8,26 @@ import { getJavaStrongholdRings, parseJavaSeedSigned } from '../../engine/minecr
 import { drawStructureIcon, getStructureIconSvg } from '../../engine/structureIcons'
 import type { Dimension, Edition, Structure } from '../../types/world'
 import { createBlockAtlasTexture } from './blockPalette'
-import { buildVoxelChunk, CHUNK_SIZE, type Chunk3DData, type ChunkLod } from './chunkMesher'
+import { buildVoxelChunk, type Chunk3DData, type ChunkLod } from './chunkMesher'
 
 interface Map3DProps {
   javaReady: boolean
   onGenerationError: (message: string) => void
 }
 
-const INNER_LOD1_RADIUS = 5
-const MID_LOD2_RADIUS = 9
-const OUTER_LOD4_MACRO_RADIUS = 10 // 10 * 32 = 320 blocks
-const MAX_CACHED_CHUNKS = 750
-const MAX_CONCURRENT_CHUNKS = 4
+const INNER_LOD1_MACRO_RADIUS = 3 // 3 * 32 = 96 blocks
+const MID_LOD2_MACRO_RADIUS = 6 // 6 * 32 = 192 blocks
+const OUTER_LOD4_MACRO_RADIUS = 12 // 12 * 32 = 384 blocks (24 chunks)
+const MAX_CONCURRENT_CHUNKS = 8
 
 function getDimensionAtmosphere(dimension: Dimension) {
   if (dimension === 'Nether') {
-    return { sky: '#2a0f0e', fog: '#2a0f0e', water: '#d44c1c', waterOpacity: 0.92, showClouds: false }
+    return { sky: '#2a0f0e', fog: '#2a0f0e', water: '#d44c1c', waterOpacity: 0.92 }
   }
   if (dimension === 'End') {
-    return { sky: '#120e1c', fog: '#120e1c', water: '#3b2d54', waterOpacity: 0.5, showClouds: false }
+    return { sky: '#120e1c', fog: '#120e1c', water: '#3b2d54', waterOpacity: 0.5 }
   }
-  return { sky: '#9fd2f0', fog: '#b5dff5', water: '#2f82d8', waterOpacity: 0.72, showClouds: true }
+  return { sky: '#9fd2f0', fog: '#b5dff5', water: '#2f82d8', waterOpacity: 0.72 }
 }
 
 function disposeChunkGroup(group: THREE.Group) {
@@ -43,6 +42,8 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const chipRef = useRef<HTMLDivElement>(null)
   const [copiedTp, setCopiedTp] = useState(false)
+  const [renderDistanceChunks, setRenderDistanceChunks] = useState(80)
+  const [hoveredStructure, setHoveredStructure] = useState<{ structure: Structure; x: number; y: number } | null>(null)
 
   const state = useWorldStore()
   const latestRef = useRef({
@@ -55,6 +56,7 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
     biomeY: state.biomeY,
     enabledStructures: state.enabledStructures,
     javaReady,
+    renderDistanceChunks,
   })
   latestRef.current = {
     seed: state.seed,
@@ -66,6 +68,7 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
     biomeY: state.biomeY,
     enabledStructures: state.enabledStructures,
     javaReady,
+    renderDistanceChunks,
   }
 
   const sceneApiRef = useRef<{
@@ -86,69 +89,50 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
     const scene = new THREE.Scene()
     const initialAtmos = getDimensionAtmosphere(latestRef.current.dimension)
     scene.background = new THREE.Color(initialAtmos.sky)
-    scene.fog = new THREE.Fog(initialAtmos.fog, 155, 275)
 
-    const camera = new THREE.PerspectiveCamera(54, Math.max(1, host.clientWidth) / Math.max(1, host.clientHeight), 0.5, 520)
+    const camera = new THREE.PerspectiveCamera(54, Math.max(1, host.clientWidth) / Math.max(1, host.clientHeight), 0.5, 3200)
     const startElev = getBiomeElevation(latestRef.current.seed, latestRef.current.dimension, latestRef.current.position.x, latestRef.current.position.z)
     camera.position.set(latestRef.current.position.x, Math.max(115, startElev + 95), latestRef.current.position.z + 75)
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
     renderer.setSize(host.clientWidth, host.clientHeight)
-    renderer.shadowMap.enabled = true
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    renderer.shadowMap.enabled = false
     host.appendChild(renderer.domElement)
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.target.set(latestRef.current.position.x, startElev, latestRef.current.position.z)
     controls.enableDamping = true
     controls.dampingFactor = 0.09
-    controls.enableRotate = false
+    controls.enableRotate = true
+    controls.maxPolarAngle = Math.PI * 0.49
     controls.enablePan = true
     controls.screenSpacePanning = false
     controls.mouseButtons = {
       LEFT: THREE.MOUSE.PAN,
       MIDDLE: THREE.MOUSE.DOLLY,
-      RIGHT: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.ROTATE,
     }
     controls.panSpeed = 1.15
     controls.minDistance = 40
-    controls.maxDistance = 220
+    controls.maxDistance = 380
 
     const hemiLight = new THREE.HemisphereLight('#f2fbff', '#6a8278', 1.35)
     scene.add(hemiLight)
 
-    const sun = new THREE.DirectionalLight('#fffbe8', 1.9)
-    sun.castShadow = true
-    sun.shadow.mapSize.set(1024, 1024)
-    sun.shadow.camera.near = 20
-    sun.shadow.camera.far = 360
-    const shadowBound = 130
-    sun.shadow.camera.left = -shadowBound
-    sun.shadow.camera.right = shadowBound
-    sun.shadow.camera.top = shadowBound
-    sun.shadow.camera.bottom = -shadowBound
-    sun.shadow.bias = -0.001
+    const sun = new THREE.DirectionalLight('#fffbe8', 1.85)
     scene.add(sun)
     scene.add(sun.target)
-
-    // Minecraft-style cloud layer
-    const cloudGroup = new THREE.Group()
-    const cloudGeo = new THREE.BoxGeometry(28, 3, 28)
-    const cloudMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.72 })
-    for (let i = 0; i < 32; i++) {
-      const mesh = new THREE.Mesh(cloudGeo, cloudMat)
-      const angle = (i / 32) * Math.PI * 2
-      const dist = 60 + ((i * 73) % 180)
-      mesh.position.set(Math.cos(angle) * dist, 196, Math.sin(angle) * dist)
-      mesh.scale.set(0.8 + (i % 3) * 0.6, 1, 0.7 + ((i + 1) % 3) * 0.5)
-      cloudGroup.add(mesh)
-    }
-    scene.add(cloudGroup)
 
     const atlasTexture = createBlockAtlasTexture()
     const terrainMaterial = new THREE.MeshStandardMaterial({
       map: atlasTexture,
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.0,
+    })
+    const approxMaterial = new THREE.MeshStandardMaterial({
+      map: null,
       vertexColors: true,
       roughness: 0.92,
       metalness: 0.0,
@@ -158,7 +142,7 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
       transparent: true,
       opacity: initialAtmos.waterOpacity,
     })
-    const waterGeo = new THREE.PlaneGeometry(760, 760)
+    const waterGeo = new THREE.PlaneGeometry(8192, 8192)
     waterGeo.rotateX(-Math.PI / 2)
     const waterPlane = new THREE.Mesh(waterGeo, waterMaterial)
     waterPlane.position.y = latestRef.current.dimension === 'Nether' ? 30.88 : 62.88
@@ -173,6 +157,7 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
     const chunkCache = new Map<string, Chunk3DData>()
     const pendingKeys = new Set<string>()
     const activeSet = new Set<string>()
+    const desiredSet = new Set<string>()
     let queuedJobs: Array<{ key: string; configKey: string; cx: number; cz: number; lod: ChunkLod; distSq: number }> = []
     let activeWorkers = 0
     let cacheTick = 0
@@ -259,9 +244,11 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
     }
 
     const evictIfNeeded = () => {
-      if (chunkCache.size <= MAX_CACHED_CHUNKS) return
+      const outerSuperRadius = Math.max(4, Math.ceil(latestRef.current.renderDistanceChunks / 4))
+      const maxCachedChunks = Math.max(2800, Math.ceil(Math.PI * outerSuperRadius * outerSuperRadius) + 800)
+      if (chunkCache.size <= maxCachedChunks) return
       for (const [k, v] of chunkCache) {
-        if (!activeSet.has(k) && chunkCache.size > MAX_CACHED_CHUNKS) {
+        if (!activeSet.has(k) && chunkCache.size > maxCachedChunks) {
           chunkRoot.remove(v.group)
           disposeChunkGroup(v.group)
           chunkCache.delete(k)
@@ -269,12 +256,21 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
       }
     }
 
+    let syncRafId: number | null = null
+    const scheduleChunkSwap = () => {
+      if (syncRafId !== null) return
+      syncRafId = requestAnimationFrame(() => {
+        syncRafId = null
+        syncWorld(true)
+      })
+    }
+
     const pumpChunkQueue = () => {
       while (activeWorkers < MAX_CONCURRENT_CHUNKS && queuedJobs.length > 0) {
         const job = queuedJobs.shift()!
         const snap = latestRef.current
         if (getChunkConfigKey(snap) !== job.configKey) continue
-        if (!activeSet.has(job.key) || chunkCache.has(job.key) || pendingKeys.has(job.key)) continue
+        if (!desiredSet.has(job.key) || chunkCache.has(job.key) || pendingKeys.has(job.key)) continue
 
         pendingKeys.add(job.key)
         activeWorkers++
@@ -289,6 +285,7 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
           biomeY: snap.biomeY,
           terrainMode: snap.terrainMode,
           terrainMaterial,
+          approxMaterial,
         })
           .then(built => {
             if (getChunkConfigKey(latestRef.current) !== job.configKey) {
@@ -309,10 +306,8 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
               lastUsed: ++cacheTick,
             }
             chunkCache.set(job.key, entry)
-            if (activeSet.has(job.key)) {
-              chunkRoot.add(built.group)
-              // If a finer LOD chunk just arrived, re-evaluate activeSet so redundant LOD4 parents detach cleanly
-              if (job.lod < 4) syncWorld()
+            if (desiredSet.has(job.key)) {
+              scheduleChunkSwap()
             }
             evictIfNeeded()
             onGenerationError('')
@@ -328,104 +323,161 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
       }
     }
 
-    const syncWorld = () => {
+    const syncWorld = (skipStructures = false) => {
       const snap = latestRef.current
       const atmos = getDimensionAtmosphere(snap.dimension)
       ;(scene.background as THREE.Color).set(atmos.sky)
-      if (scene.fog instanceof THREE.Fog) scene.fog.color.set(atmos.fog)
       waterMaterial.color.set(atmos.water)
       waterMaterial.opacity = atmos.waterOpacity
       waterPlane.visible = snap.dimension !== 'End'
       waterPlane.position.y = snap.dimension === 'Nether' ? 30.88 : 62.88
-      cloudGroup.visible = atmos.showClouds
 
       terrainMaterial.map = snap.terrainMode === 'realistic' ? atlasTexture : null
       terrainMaterial.wireframe = snap.terrainMode === 'wireframe'
       terrainMaterial.flatShading = snap.terrainMode === 'voxel'
       terrainMaterial.needsUpdate = true
+      approxMaterial.wireframe = snap.terrainMode === 'wireframe'
+      approxMaterial.needsUpdate = true
 
       if (snap.edition === 'Java' && !snap.javaReady) return
 
+      const outerSuperRadius = Math.max(4, Math.ceil(snap.renderDistanceChunks / 4))
+      const outerMacroRadius = Math.max(4, Math.min(OUTER_LOD4_MACRO_RADIUS, Math.ceil(snap.renderDistanceChunks / 2)))
+      const desiredFar = Math.max(3200, snap.renderDistanceChunks * 16 * 2.5)
+      if (camera.far !== desiredFar) {
+        camera.far = desiredFar
+        camera.updateProjectionMatrix()
+      }
+
       const configKey = getChunkConfigKey(snap)
-      const centerCx = Math.floor(snap.position.x / CHUNK_SIZE)
-      const centerCz = Math.floor(snap.position.z / CHUNK_SIZE)
       const centerMcx = Math.floor(snap.position.x / 32)
       const centerMcz = Math.floor(snap.position.z / 32)
 
       activeSet.clear()
+      desiredSet.clear()
       const nextJobs: typeof queuedJobs = []
-      const coveredByFine = new Set<string>()
 
-      // 1. Inner & Middle rings (16x16 chunks at LOD 1 and LOD 2 with hysteresis)
-      for (let dz = -MID_LOD2_RADIUS; dz <= MID_LOD2_RADIUS; dz++) {
-        for (let dx = -MID_LOD2_RADIUS; dx <= MID_LOD2_RADIUS; dx++) {
-          const distSq = dx * dx + dz * dz
-          if (distSq > MID_LOD2_RADIUS * MID_LOD2_RADIUS) continue
-          const cx = centerCx + dx
-          const cz = centerCz + dz
-          const targetLod: ChunkLod = distSq <= INNER_LOD1_RADIUS * INNER_LOD1_RADIUS ? 1 : 2
-          const lod1Key = `${configKey}|1|${cx}|${cz}`
-          const lod1Existing = chunkCache.get(lod1Key)
-
-          // Hysteresis: keep already-built LOD 1 chunks in the middle ring instead of downgrading them
-          if (lod1Existing) {
-            lod1Existing.lastUsed = ++cacheTick
-            activeSet.add(lod1Key)
-            if (lod1Existing.group.parent !== chunkRoot) chunkRoot.add(lod1Existing.group)
-            coveredByFine.add(`${cx}|${cz}`)
-            continue
-          }
-
-          const key = `${configKey}|${targetLod}|${cx}|${cz}`
-          activeSet.add(key)
-
-          const existing = chunkCache.get(key)
-          if (existing) {
-            existing.lastUsed = ++cacheTick
-            if (existing.group.parent !== chunkRoot) chunkRoot.add(existing.group)
-            coveredByFine.add(`${cx}|${cz}`)
-          } else {
-            // Keep LOD 2 cached chunk visible as fallback while LOD 1 builds
-            if (targetLod === 1) {
-              const altKey = `${configKey}|2|${cx}|${cz}`
-              const altExisting = chunkCache.get(altKey)
-              if (altExisting) {
-                activeSet.add(altKey)
-                if (altExisting.group.parent !== chunkRoot) chunkRoot.add(altExisting.group)
-                coveredByFine.add(`${cx}|${cz}`)
-              }
-            }
-            if (!pendingKeys.has(key)) {
-              nextJobs.push({ key, configKey, cx, cz, lod: targetLod, distSq })
-            }
-          }
-        }
-      }
-
-      // 2. Outer horizon ring (32x32 macro-chunks at LOD 4 out to 320 blocks)
-      for (let mdz = -OUTER_LOD4_MACRO_RADIUS; mdz <= OUTER_LOD4_MACRO_RADIUS; mdz++) {
-        for (let mdx = -OUTER_LOD4_MACRO_RADIUS; mdx <= OUTER_LOD4_MACRO_RADIUS; mdx++) {
+      // Unified 32x32 macro-grid LOD rings with hysteresis & zero overlapping Z-fighting
+      for (let mdz = -outerMacroRadius; mdz <= outerMacroRadius; mdz++) {
+        for (let mdx = -outerMacroRadius; mdx <= outerMacroRadius; mdx++) {
           const mDistSq = mdx * mdx + mdz * mdz
-          if (mDistSq > OUTER_LOD4_MACRO_RADIUS * OUTER_LOD4_MACRO_RADIUS) continue
+          if (mDistSq > outerMacroRadius * outerMacroRadius) continue
           const mcx = centerMcx + mdx
           const mcz = centerMcz + mdz
           const baseCx = mcx * 2
           const baseCz = mcz * 2
-          const allFourCovered =
-            coveredByFine.has(`${baseCx}|${baseCz}`) &&
-            coveredByFine.has(`${baseCx + 1}|${baseCz}`) &&
-            coveredByFine.has(`${baseCx}|${baseCz + 1}`) &&
-            coveredByFine.has(`${baseCx + 1}|${baseCz + 1}`)
-          if (allFourCovered) continue
+          const subCoords: Array<[number, number]> = [
+            [baseCx, baseCz],
+            [baseCx + 1, baseCz],
+            [baseCx, baseCz + 1],
+            [baseCx + 1, baseCz + 1],
+          ]
 
-          const key = `${configKey}|4|${mcx}|${mcz}`
-          activeSet.add(key)
-          const existing = chunkCache.get(key)
+          const allCachedForLod = (lod: 1 | 2) =>
+            subCoords.every(([cx, cz]) => chunkCache.has(`${configKey}|${lod}|${cx}|${cz}`))
+
+          const hysteresisRadiusSq = (MID_LOD2_MACRO_RADIUS + 2) * (MID_LOD2_MACRO_RADIUS + 2)
+          const wantLod1 = mDistSq <= INNER_LOD1_MACRO_RADIUS * INNER_LOD1_MACRO_RADIUS ||
+            (mDistSq <= hysteresisRadiusSq && allCachedForLod(1))
+          const wantLod2 = !wantLod1 && (
+            mDistSq <= MID_LOD2_MACRO_RADIUS * MID_LOD2_MACRO_RADIUS ||
+            (mDistSq <= hysteresisRadiusSq && allCachedForLod(2))
+          )
+
+          if (wantLod1 || wantLod2) {
+            const targetLod: 1 | 2 = wantLod1 ? 1 : 2
+            if (allCachedForLod(targetLod)) {
+              for (const [cx, cz] of subCoords) {
+                const key = `${configKey}|${targetLod}|${cx}|${cz}`
+                const chunk = chunkCache.get(key)!
+                chunk.lastUsed = ++cacheTick
+                activeSet.add(key)
+                if (chunk.group.parent !== chunkRoot) chunkRoot.add(chunk.group)
+              }
+              continue
+            }
+
+            // Show LOD 2 or LOD 4 fallback cleanly for the whole 2x2 macro-cell while targetLod builds
+            if (targetLod === 1 && allCachedForLod(2)) {
+              for (const [cx, cz] of subCoords) {
+                const key = `${configKey}|2|${cx}|${cz}`
+                const chunk = chunkCache.get(key)!
+                chunk.lastUsed = ++cacheTick
+                activeSet.add(key)
+                if (chunk.group.parent !== chunkRoot) chunkRoot.add(chunk.group)
+              }
+            } else {
+              const macroKey = `${configKey}|4|${mcx}|${mcz}`
+              const macroChunk = chunkCache.get(macroKey)
+              if (macroChunk) {
+                macroChunk.lastUsed = ++cacheTick
+                activeSet.add(macroKey)
+                if (macroChunk.group.parent !== chunkRoot) chunkRoot.add(macroChunk.group)
+              }
+            }
+
+            for (const [cx, cz] of subCoords) {
+              const key = `${configKey}|${targetLod}|${cx}|${cz}`
+              desiredSet.add(key)
+              if (!chunkCache.has(key) && !pendingKeys.has(key)) {
+                nextJobs.push({
+                  key,
+                  configKey,
+                  cx,
+                  cz,
+                  lod: targetLod,
+                  distSq: targetLod === 2 ? mDistSq + 16 : mDistSq * 4 + 80,
+                })
+              }
+            }
+            continue
+          }
+
+          const macroKey = `${configKey}|4|${mcx}|${mcz}`
+          activeSet.add(macroKey)
+          desiredSet.add(macroKey)
+          const existing = chunkCache.get(macroKey)
           if (existing) {
             existing.lastUsed = ++cacheTick
             if (existing.group.parent !== chunkRoot) chunkRoot.add(existing.group)
-          } else if (!pendingKeys.has(key)) {
-            nextJobs.push({ key, configKey, cx: mcx, cz: mcz, lod: 4, distSq: mDistSq * 4 + 100 })
+          } else if (!pendingKeys.has(macroKey)) {
+            nextJobs.push({ key: macroKey, configKey, cx: mcx, cz: mcz, lod: 4, distSq: mDistSq })
+          }
+        }
+      }
+
+      // Outer 64x64m super-chunk ring at LOD 8
+      const centerScx = Math.floor(snap.position.x / 64)
+      const centerScz = Math.floor(snap.position.z / 64)
+      for (let sdz = -outerSuperRadius; sdz <= outerSuperRadius; sdz++) {
+        for (let sdx = -outerSuperRadius; sdx <= outerSuperRadius; sdx++) {
+          const sDistSq = sdx * sdx + sdz * sdz
+          if (sDistSq > outerSuperRadius * outerSuperRadius) continue
+          const scx = centerScx + sdx
+          const scz = centerScz + sdz
+          // Skip super-chunks whose 2x2 32m macro-cells are all covered by LOD 4/2/1
+          let allCovered = true
+          for (let mz = 0; mz < 2 && allCovered; mz++) {
+            for (let mx = 0; mx < 2; mx++) {
+              const mdx = scx * 2 + mx - centerMcx
+              const mdz = scz * 2 + mz - centerMcz
+              if (mdx * mdx + mdz * mdz > outerMacroRadius * outerMacroRadius) {
+                allCovered = false
+                break
+              }
+            }
+          }
+          if (allCovered) continue
+
+          const superKey = `${configKey}|8|${scx}|${scz}`
+          activeSet.add(superKey)
+          desiredSet.add(superKey)
+          const existing = chunkCache.get(superKey)
+          if (existing) {
+            existing.lastUsed = ++cacheTick
+            if (existing.group.parent !== chunkRoot) chunkRoot.add(existing.group)
+          } else if (!pendingKeys.has(superKey)) {
+            nextJobs.push({ key: superKey, configKey, cx: scx, cz: scz, lod: 8, distSq: sDistSq + 16 })
           }
         }
       }
@@ -440,7 +492,9 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
       nextJobs.sort((a, b) => a.distSq - b.distSq)
       queuedJobs = nextJobs
       pumpChunkQueue()
-      void syncStructures()
+      if (!skipStructures) {
+        void syncStructures()
+      }
     }
 
     const syncCameraToPosition = (x: number, z: number) => {
@@ -473,8 +527,21 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
       if (!pt) return
       pendingRaycast = null
       const rect = renderer.domElement.getBoundingClientRect()
-      mouse.set(((pt.x - rect.left) / rect.width) * 2 - 1, -((pt.y - rect.top) / rect.height) * 2 + 1)
+      const localX = pt.x - rect.left
+      const localY = pt.y - rect.top
+      mouse.set((localX / rect.width) * 2 - 1, -(localY / rect.height) * 2 + 1)
       raycaster.setFromCamera(mouse, camera)
+
+      const structHits = raycaster.intersectObjects(structureRoot.children)
+      const structHit = structHits.find(item => item.object.userData.structure)
+      if (structHit) {
+        renderer.domElement.style.cursor = 'pointer'
+        setHoveredStructure({ structure: structHit.object.userData.structure as Structure, x: localX, y: localY })
+      } else {
+        renderer.domElement.style.cursor = ''
+        setHoveredStructure(prev => (prev ? null : prev))
+      }
+
       const hits = raycaster.intersectObjects(chunkRoot.children, true)
       const hit = hits.find(h => h.object.userData.chunkData)
       if (hit && chipRef.current) {
@@ -501,11 +568,19 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
     }
 
     const onPointerMove = (e: PointerEvent) => {
-      if (e.buttons !== 0) return
+      if (e.buttons !== 0) {
+        setHoveredStructure(prev => (prev ? null : prev))
+        return
+      }
       pendingRaycast = { x: e.clientX, y: e.clientY }
       if (raycastRafId === null) {
         raycastRafId = requestAnimationFrame(runRaycast)
       }
+    }
+
+    const onPointerLeave = () => {
+      setHoveredStructure(null)
+      renderer.domElement.style.cursor = ''
     }
 
     const onClick = (e: MouseEvent) => {
@@ -518,6 +593,7 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
     }
 
     renderer.domElement.addEventListener('pointermove', onPointerMove)
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave)
     renderer.domElement.addEventListener('click', onClick)
 
     const resizeObserver = new ResizeObserver(() => {
@@ -545,12 +621,11 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
         }
       }
 
-      // Keep sun shadow frustum, water plane & clouds centered near camera
+      // Keep sun shadow frustum & water plane centered near camera
       sun.position.set(controls.target.x - 90, 210, controls.target.z + 70)
       sun.target.position.copy(controls.target)
       waterPlane.position.x = controls.target.x
       waterPlane.position.z = controls.target.z
-      cloudGroup.position.set(controls.target.x, 0, controls.target.z)
 
       renderer.render(scene, camera)
     }
@@ -561,18 +636,19 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
     return () => {
       cancelAnimationFrame(frame)
       if (raycastRafId !== null) cancelAnimationFrame(raycastRafId)
+      if (syncRafId !== null) cancelAnimationFrame(syncRafId)
       resizeObserver.disconnect()
       renderer.domElement.removeEventListener('pointermove', onPointerMove)
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave)
       renderer.domElement.removeEventListener('click', onClick)
       controls.dispose()
       for (const chunk of chunkCache.values()) disposeChunkGroup(chunk.group)
       chunkCache.clear()
       atlasTexture.dispose()
       terrainMaterial.dispose()
+      approxMaterial.dispose()
       waterGeo.dispose()
       waterMaterial.dispose()
-      cloudGeo.dispose()
-      cloudMat.dispose()
       structureTextures.forEach(t => t.dispose())
       renderer.dispose()
       if (renderer.domElement.parentNode === host) host.removeChild(renderer.domElement)
@@ -596,6 +672,7 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
     state.biomeY,
     state.enabledStructures,
     javaReady,
+    renderDistanceChunks,
   ])
 
   const selected = state.selectedStructure
@@ -603,13 +680,50 @@ export function Map3D({ javaReady, onGenerationError }: Map3DProps) {
   return (
     <div className="map3d" ref={hostRef}>
       <div className="map-toolbar vertical">
+        <button
+          className={state.terrainMode === 'approx' ? 'active-tool' : ''}
+          onClick={() => state.setTerrainMode(state.terrainMode === 'approx' ? 'realistic' : 'approx')}
+          title={state.terrainMode === 'approx' ? 'Switch to Voxel Surface mode' : 'Switch to Smooth Mesh mode'}
+        >
+          {state.terrainMode === 'approx' ? '▦' : '◇'}
+        </button>
         <button onClick={() => sceneApiRef.current?.resetView()} title="Reset view to 0, 0">⌾</button>
       </div>
       <div className="mode-chip">
-        {state.edition === 'Java'
-          ? "BIRD'S EYE · 1:1 MINECRAFT · DRAG TO PAN · SCROLL TO ZOOM"
-          : "BIRD'S EYE · PREVIEW · DRAG TO PAN · SCROLL TO ZOOM"}
+        {state.terrainMode === 'approx'
+          ? 'MESH · LEFT DRAG PAN · RIGHT DRAG ROTATE · SCROLL ZOOM'
+          : state.edition === 'Java'
+            ? '1:1 VOXEL · LEFT DRAG PAN · RIGHT DRAG ROTATE · SCROLL ZOOM'
+            : 'PREVIEW · LEFT DRAG PAN · RIGHT DRAG ROTATE · SCROLL ZOOM'}
       </div>
+      <div className="render-distance-chip">
+        <label htmlFor="render-distance-slider">RENDER</label>
+        <input
+          id="render-distance-slider"
+          type="range"
+          min={16}
+          max={128}
+          step={8}
+          value={renderDistanceChunks}
+          onChange={e => setRenderDistanceChunks(Number(e.target.value))}
+          aria-label="Render distance in chunks"
+        />
+        <span>{renderDistanceChunks}ch ({(renderDistanceChunks * 16).toLocaleString()}m)</span>
+      </div>
+      {hoveredStructure && (
+        <div
+          className="structure-hover-tooltip"
+          style={{ left: `${Math.min(hoveredStructure.x + 14, (hostRef.current?.clientWidth ?? 400) - 195)}px`, top: `${Math.max(8, hoveredStructure.y - 12)}px` }}
+        >
+          <img src={getStructureIconSvg(hoveredStructure.structure.type)} alt="" />
+          <div>
+            <strong>{hoveredStructure.structure.name}</strong>
+            <span>
+              {hoveredStructure.structure.x}, {hoveredStructure.structure.z} · Chunk {Math.floor(hoveredStructure.structure.x / 16)}, {Math.floor(hoveredStructure.structure.z / 16)}
+            </span>
+          </div>
+        </div>
+      )}
       {selected && (
         <div className="structure-popover" role="dialog" aria-label={selected.name}>
           <div className="structure-popover-head">

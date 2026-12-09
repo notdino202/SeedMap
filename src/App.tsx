@@ -25,9 +25,9 @@ import type { JavaBiome } from './engine/javaGenerationTypes'
 import { getStructureIconSvg } from './engine/structureIcons'
 import type { Dimension } from './types/world'
 
-const versions = ['1.21.4', '1.21.1', '1.20.6', '1.20.1', '1.19.4', '1.18.2', '1.16.5']
+const versions = ['26.3', '1.21.11', '1.21.5', '1.21.4', '1.21.1', '1.20.6', '1.20.1', '1.19.4', '1.18.2', '1.16.5']
 const allStructures: Record<Dimension, string[]> = {
-  Overworld: ['Village', 'Desert Temple', 'Jungle Temple', 'Ancient City', 'Stronghold', 'Woodland Mansion', 'Ocean Monument', 'Trial Chamber', 'Pillager Outpost', 'Shipwreck', 'Buried Treasure', 'Ruined Portal', 'Mineshaft'],
+  Overworld: ['Village', 'Desert Temple', 'Jungle Temple', 'Witch Hut', 'Igloo', 'Ancient City', 'Stronghold', 'Woodland Mansion', 'Ocean Monument', 'Ocean Ruin', 'Trial Chamber', 'Trail Ruins', 'Pillager Outpost', 'Shipwreck', 'Buried Treasure', 'Ruined Portal', 'Mineshaft'],
   Nether: ['Nether Fortress', 'Bastion', 'Ruined Portal'],
   End: ['End City', 'End Gateway'],
 }
@@ -189,8 +189,8 @@ function App() {
     (state.dimension === 'End' && name === 'End Gateway') ||
     (generationStatus === 'ready' && !javaStructureTypes.includes(name))
   )
-  const profileDisplay = state.version === '1.21.4'
-    ? 'Winter Drop'
+  const profileDisplay = ['26.3', '1.21.11', '1.21.5', '1.21.4'].includes(state.version)
+    ? '1.21 WD'
     : javaProfile.replace(' profile', '')
 
   return (
@@ -246,6 +246,19 @@ function App() {
         </div>
       </header>
 
+      <main className={`main-view view-${state.viewMode.toLowerCase()}`}>
+        {(state.viewMode === '2D' || state.viewMode === 'Split') && <div className="view-pane"><Map2D showGrid={showGrid} javaReady={javaReady} onGenerationError={handleGenerationError} /></div>}
+        {(state.viewMode === '3D' || state.viewMode === 'Split') && <div className="view-pane"><Map3D javaReady={javaReady} onGenerationError={handleGenerationError} /></div>}
+        {state.viewMode === 'Split' && <div className="split-divider" />}
+        {state.edition === 'Java' && generationStatus !== 'ready' && (
+          <div className={`generation-overlay ${generationStatus}`} role={generationStatus === 'error' ? 'alert' : 'status'}>
+            {generationStatus === 'error'
+              ? `Java engine error: ${generationError}`
+              : 'Loading Java generation engine…'}
+          </div>
+        )}
+      </main>
+
       <section className="featurebar">
         <div className="feature-heading">
           <Layers3 size={16} />
@@ -297,19 +310,6 @@ function App() {
         )}
       </section>
 
-      <main className={`main-view view-${state.viewMode.toLowerCase()}`}>
-        {(state.viewMode === '2D' || state.viewMode === 'Split') && <div className="view-pane"><Map2D showGrid={showGrid} javaReady={javaReady} onGenerationError={handleGenerationError} /></div>}
-        {(state.viewMode === '3D' || state.viewMode === 'Split') && <div className="view-pane"><Map3D javaReady={javaReady} onGenerationError={handleGenerationError} /></div>}
-        {state.viewMode === 'Split' && <div className="split-divider" />}
-        {state.edition === 'Java' && generationStatus !== 'ready' && (
-          <div className={`generation-overlay ${generationStatus}`} role={generationStatus === 'error' ? 'alert' : 'status'}>
-            {generationStatus === 'error'
-              ? `Java engine error: ${generationError}`
-              : 'Loading Java generation engine…'}
-          </div>
-        )}
-      </main>
-
       <footer className="map-controls">
         <div className="map-control-group">
           <div className="biome-readout">
@@ -339,30 +339,26 @@ function App() {
             <button className={state.viewMode === '3D' ? 'active' : ''} onClick={() => state.setViewMode('3D')}><Box size={14} /> 3D</button>
             <button className={state.viewMode === 'Split' ? 'active' : ''} onClick={() => state.setViewMode('Split')}><Layers3 size={14} /> Split</button>
           </div>
-          <label className="terrain-control">
-            <Mountain size={15} />
-            <span>{state.viewMode === '3D' ? 'Terrain' : '2D Layer'}</span>
-            {state.viewMode === '3D' ? (
+          {state.viewMode !== '2D' && (
+            <label className="terrain-control">
+              <Mountain size={15} />
+              <span>Terrain</span>
               <select value={state.terrainMode} onChange={event => state.setTerrainMode(event.target.value as typeof state.terrainMode)} aria-label="Terrain style">
                 <option value="realistic">Surface</option>
+                <option value="approx">Approx Mesh</option>
                 <option value="biome">Biomes</option>
                 <option value="height">Height</option>
                 <option value="voxel">Voxel</option>
                 <option value="wireframe">Wireframe</option>
               </select>
-            ) : (
-              <select value={state.map2dMode} onChange={event => state.setMap2dMode(event.target.value as typeof state.map2dMode)} aria-label="2D layer style">
-                <option value="relief">Biome + Relief</option>
-                <option value="biomes">Biomes Flat</option>
-                <option value="heightmap">Heightmap</option>
-              </select>
-            )}
-          </label>
+            </label>
+          )}
           {state.edition === 'Java' && (
             <label className="terrain-control" title="Biome sampling Y-level">
               <span>Y</span>
               <select value={state.biomeY} onChange={event => state.setBiomeY(Number(event.target.value))} aria-label="Biome Y level">
-                <option value={63}>63 (Surface)</option>
+                <option value={320}>320 (Surface)</option>
+                <option value={63}>63 (Sea Level)</option>
                 <option value={128}>128 (Peaks)</option>
                 <option value={0}>0 (Caves)</option>
                 <option value={-54}>-54 (Deep Dark)</option>
